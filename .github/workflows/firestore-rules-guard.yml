@@ -1,0 +1,186 @@
+name: firestore-rules-guard
+
+# The guard crate has no README, so this is where the job is described.
+#
+# What runs: the crate's cross_user test, against a Firestore emulator started
+# from the pinned jar below. The test loads pokemon_card_vault/firestore.rules,
+# seeds users, balances, ledger_entries, wallet_activity and orders, and makes
+# 55 reads: 48 by another signed-in user or an unauthenticated client, which the
+# rules must deny, and 7 owner and seller reads kept as controls.
+#
+# When: every pull request and every push to main, weekly (so a green run
+# cannot go stale while the rules sit untouched), and by hand. There is no
+# paths: filter and no job-level if: because rules-guard is a required check on
+# main; a check that can be skipped by the file list is not a check.
+#
+# Why the count check: with FIRESTORE_EMULATOR_HOST unset the test prints
+# "skipped" and succeeds, and the count line only reaches the log with
+# --nocapture. Requiring at least 55 cases, passed equal to cases and no
+# required failures turns a run that tested nothing into a failing job.
+#
+# Why the mutation step: rules that no test can tell apart from an open file are
+# not being checked. The same test on a copy with every allow read condition
+# replaced by if true has to fail. If it passes, the 55 cases proved nothing and
+# the job says so.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, Mondays 04:37 UTC.
+    - cron: "37 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rules-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The jar and its digest are the ones firebase-tools pins for the
+      # Firestore emulator version 1.22.0 (its downloadableEmulatorInfo.json).
+      EMULATOR_URL: https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.22.0.jar
+      EMULATOR_SHA256: 9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Temurin 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Fetch the emulator jar and check its digest
+        run: |
+          set -euo pipefail
+          jar="$RUNNER_TEMP/$(basename "$EMULATOR_URL")"
+          curl -fsSL --retry 3 -o "$jar" "$EMULATOR_URL"
+          printf '%s  %s\n' "$EMULATOR_SHA256" "$jar" | sha256sum --check --strict
+          echo "EMULATOR_JAR=$jar" >> "$GITHUB_ENV"
+
+      - name: Start the emulator on 127.0.0.1:8085
+        run: |
+          set -euo pipefail
+          nohup java -jar "$EMULATOR_JAR" --host 127.0.0.1 --port 8085 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          deadline=$((SECONDS + 60))
+          until (exec 3<>/dev/tcp/127.0.0.1/8085) 2>/dev/null; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              echo "the emulator process exited before 127.0.0.1:8085 answered:"
+              tail -n 40 "$RUNNER_TEMP/emulator.log"
+              exit 1
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "the emulator did not answer on 127.0.0.1:8085 within 60 s:"
+              tail -n 40 "$RUNNER_TEMP/emulator.log"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "the emulator answers on 127.0.0.1:8085 (pid $emulator_pid)"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      - name: Cache cargo downloads and the build directory
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            pokemon_card_vault/tool/firestore_rules_guard/target
+          key: rules-guard-${{ runner.os }}-cargo-${{ hashFiles('pokemon_card_vault/tool/firestore_rules_guard/Cargo.lock') }}-${{ hashFiles('pokemon_card_vault/tool/firestore_rules_guard/Cargo.toml') }}
+          restore-keys: rules-guard-${{ runner.os }}-cargo-
+
+      - name: Resolve the guard crate's dependencies
+        # The crate commits no Cargo.lock and cargo test --locked stops when the
+        # lock file is missing, so this writes one. It stays on the runner.
+        run: cargo generate-lockfile --manifest-path pokemon_card_vault/tool/firestore_rules_guard/Cargo.toml
+
+      - name: Run the guard against the emulator
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8085
+          FIRESTORE_RULES_FILE: ${{ github.workspace }}/pokemon_card_vault/firestore.rules
+        run: |
+          set -euo pipefail
+          if [ -z "${FIRESTORE_EMULATOR_HOST:-}" ]; then
+            echo "FIRESTORE_EMULATOR_HOST is empty: the test would skip and pass."
+            exit 1
+          fi
+          cargo test --locked --manifest-path pokemon_card_vault/tool/firestore_rules_guard/Cargo.toml --test cross_user -- --nocapture 2>&1 | tee guard.log
+          summary="$(grep -E '^[0-9]+ cases, [0-9]+ passed, [0-9]+ required failures' guard.log | tail -n 1)"
+          if [ -z "$summary" ]; then
+            echo "guard.log carries no summary line, so the cases did not run."
+            exit 1
+          fi
+          echo "summary: $summary"
+          read -r cases passed required < <(printf '%s\n' "$summary" | awk '{print $1, $3, $5}')
+          if (( cases < 55 )); then
+            echo "only $cases cases ran, at least 55 are required."
+            exit 1
+          fi
+          if (( passed != cases )); then
+            echo "$passed of $cases cases passed."
+            exit 1
+          fi
+          if (( required != 0 )); then
+            echo "$required required failures reported."
+            exit 1
+          fi
+          echo "$cases cases passed with the rules in pokemon_card_vault/firestore.rules."
+
+      - name: Mutation self-check with every read condition opened up
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8085
+        run: |
+          set -euo pipefail
+          if [ -z "${FIRESTORE_EMULATOR_HOST:-}" ]; then
+            echo "FIRESTORE_EMULATOR_HOST is empty: the test would skip and pass."
+            exit 1
+          fi
+          opened="$GITHUB_WORKSPACE/firestore.rules.opened-up"
+          # The whole file goes into one pattern space because several allow read
+          # conditions continue on the next line; each ends at its first
+          # semicolon.
+          sed -e ':a' -e 'N' -e '$!ba' -e 's/allow read:[^;]*;/allow read: if true;/g' \
+            pokemon_card_vault/firestore.rules > "$opened"
+          reads="$(grep -c 'allow read' "$opened" || true)"
+          opened_up="$(grep -c 'allow read: if true;' "$opened" || true)"
+          if (( reads == 0 || reads != opened_up )); then
+            echo "the sed opened $opened_up of $reads allow read conditions."
+            exit 1
+          fi
+          # The same emulator serves both runs: the test clears its own data at
+          # its start and end and loads the rules file it is pointed at.
+          set +e
+          FIRESTORE_RULES_FILE="$opened" cargo test --locked --manifest-path pokemon_card_vault/tool/firestore_rules_guard/Cargo.toml --test cross_user -- --nocapture 2>&1 | tee mutation.log
+          status=${PIPESTATUS[0]}
+          set -e
+          rm -f "$opened"
+          if (( status == 0 )); then
+            echo "the guard passed with every read condition opened up, so these cases do not depend on the rules."
+            exit 1
+          fi
+          summary="$(grep -E '^[0-9]+ cases, [0-9]+ passed, [0-9]+ required failures' mutation.log | tail -n 1)"
+          if [ -z "$summary" ]; then
+            echo "the opened-up run exited $status without a summary line, so it failed before the cases."
+            exit 1
+          fi
+          echo "opened-up summary: $summary"
+          required="$(printf '%s\n' "$summary" | awk '{print $5}')"
+          if (( required == 0 )); then
+            echo "the opened-up run reported no required failures."
+            exit 1
+          fi
+          echo "the opened-up rules failed $required case(s), as they must."
