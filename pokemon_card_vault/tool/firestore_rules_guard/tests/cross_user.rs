@@ -1,6 +1,6 @@
 //! Proves in the local Firestore emulator that the Pokoin rules deny every
 //! cross-user and unauthenticated read of users, balances, ledger_entries,
-//! wallet_activity and orders.
+//! wallet_activity and orders, including collection-group queries.
 //!
 //! Env:
 //! - `FIRESTORE_EMULATOR_HOST` (`127.0.0.1:<port>` or `localhost:<port>`);
@@ -229,8 +229,15 @@ enum Op {
     ArrayContains,
 }
 
-fn structured_query(collection: &str, filter: Option<(&str, Op, &str)>) -> Value {
+fn structured_query(
+    collection: &str,
+    all_descendants: bool,
+    filter: Option<(&str, Op, &str)>,
+) -> Value {
     let mut q = json!({"from": [{"collectionId": collection}]});
+    if all_descendants {
+        q["from"][0]["allDescendants"] = json!(true);
+    }
     if let Some((field, op, value)) = filter {
         let op = match op {
             Op::Eq => "EQUAL",
@@ -249,6 +256,16 @@ enum Read {
     Get(String),
     List(String),
     Query(String, Option<(&'static str, Op, &'static str)>),
+    /// Collection-group query (`allDescendants: true`) from the database root.
+    GroupQuery(String, Option<(&'static str, Op, &'static str)>),
+}
+
+fn describe_filter(filter: &Option<(&'static str, Op, &'static str)>) -> String {
+    match filter {
+        None => " (no filter)".into(),
+        Some((f, Op::Eq, v)) => format!(" where {f} == {v}"),
+        Some((f, Op::ArrayContains, v)) => format!(" where {f} array-contains {v}"),
+    }
 }
 
 impl Read {
@@ -256,10 +273,9 @@ impl Read {
         match self {
             Read::Get(p) => format!("get {p}"),
             Read::List(c) => format!("list {c}"),
-            Read::Query(c, None) => format!("runQuery {c} (no filter)"),
-            Read::Query(c, Some((f, Op::Eq, v))) => format!("runQuery {c} where {f} == {v}"),
-            Read::Query(c, Some((f, Op::ArrayContains, v))) => {
-                format!("runQuery {c} where {f} array-contains {v}")
+            Read::Query(c, f) => format!("runQuery {c}{}", describe_filter(f)),
+            Read::GroupQuery(c, f) => {
+                format!("runQuery collection group {c}{}", describe_filter(f))
             }
         }
     }
@@ -308,7 +324,13 @@ fn perform(emu: &Emulator, read: &Read, bearer: Option<&str>) -> Outcome {
             "POST",
             &emu.docs_url(":runQuery"),
             bearer,
-            Some(&structured_query(c, *f)),
+            Some(&structured_query(c, false, *f)),
+        ),
+        Read::GroupQuery(c, f) => emu.call(
+            "POST",
+            &emu.docs_url(":runQuery"),
+            bearer,
+            Some(&structured_query(c, true, *f)),
         ),
     };
     if code == 403 && is_permission_denied(&body) {
@@ -339,7 +361,7 @@ fn perform(emu: &Emulator, read: &Read, bearer: Option<&str>) -> Outcome {
                     .collect()
             })
             .unwrap_or_default(),
-        (Read::Query(..), Value::Array(items)) => items
+        (Read::Query(..) | Read::GroupQuery(..), Value::Array(items)) => items
             .iter()
             .filter_map(|x| x["document"]["name"].as_str().map(doc_id))
             .collect(),
@@ -379,11 +401,27 @@ fn negative_reads() -> Vec<Read> {
         "orders".into(),
         Some(("buyerUid", Op::Eq, "uB")),
     ));
-    for c in ["users", "ledger_entries", "wallet_activity", "orders"] {
+    for c in [
+        "users",
+        "balances",
+        "ledger_entries",
+        "wallet_activity",
+        "orders",
+    ] {
         reads.push(Read::Query(c.into(), None));
     }
-    for c in ["users", "ledger_entries", "wallet_activity", "orders"] {
+    for c in [
+        "users",
+        "balances",
+        "ledger_entries",
+        "wallet_activity",
+        "orders",
+    ] {
         reads.push(Read::List(c.into()));
+    }
+    for c in ["orders", "ledger_entries"] {
+        reads.push(Read::GroupQuery(c.into(), None));
+        reads.push(Read::GroupQuery(c.into(), Some(("uid", Op::Eq, "uB"))));
     }
     reads
 }
