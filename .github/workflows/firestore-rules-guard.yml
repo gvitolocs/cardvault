@@ -1,0 +1,75 @@
+name: firestore-rules-guard
+
+on:
+  pull_request:
+    paths:
+      - pokemon_card_vault/firestore.rules
+      - pokemon_card_vault/firebase.json
+      - pokemon_card_vault/tool/firestore_rules_guard/**
+      - .github/workflows/firestore-rules-guard.yml
+  push:
+    branches: [main]
+    paths:
+      - pokemon_card_vault/firestore.rules
+      - pokemon_card_vault/firebase.json
+      - pokemon_card_vault/tool/firestore_rules_guard/**
+      - .github/workflows/firestore-rules-guard.yml
+  schedule:
+    # Weekly, Mondays 04:37 UTC.
+    - cron: "37 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  rules-guard:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The jar and its digest are the ones firebase-tools pins for the
+      # Firestore emulator version 1.22.0 (its downloadableEmulatorInfo.json).
+      EMULATOR_URL: https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.22.0.jar
+      EMULATOR_SHA256: 9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Temurin 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Fetch the emulator jar and check its digest
+        run: |
+          set -euo pipefail
+          jar="$RUNNER_TEMP/$(basename "$EMULATOR_URL")"
+          curl -fsSL --retry 3 -o "$jar" "$EMULATOR_URL"
+          printf '%s  %s\n' "$EMULATOR_SHA256" "$jar" | sha256sum --check --strict
+          echo "EMULATOR_JAR=$jar" >> "$GITHUB_ENV"
+
+      - name: Start the emulator on 127.0.0.1:8085
+        run: |
+          set -euo pipefail
+          nohup java -jar "$EMULATOR_JAR" --host 127.0.0.1 --port 8085 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          deadline=$((SECONDS + 60))
+          until (exec 3<>/dev/tcp/127.0.0.1/8085) 2>/dev/null; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              echo "the emulator process exited before 127.0.0.1:8085 answered:"
+              tail -n 40 "$RUNNER_TEMP/emulator.log"
+              exit 1
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "the emulator did not answer on 127.0.0.1:8085 within 60 s:"
+              tail -n 40 "$RUNNER_TEMP/emulator.log"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "the emulator answers on 127.0.0.1:8085 (pid $emulator_pid)"
