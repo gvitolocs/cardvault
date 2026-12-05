@@ -8,8 +8,10 @@ name: firestore-rules-guard
 # 55 reads: 48 by another signed-in user or an unauthenticated client, which the
 # rules must deny, and 7 owner and seller reads kept as controls.
 #
-# When: pull requests and pushes to main that touch the rules, firebase.json or
-# the crate; weekly, so a green run cannot go stale between changes; by hand.
+# When: every pull request and every push to main, weekly (so a green run
+# cannot go stale while the rules sit untouched), and by hand. There is no
+# paths: filter and no job-level if: because rules-guard is a required check on
+# main; a check that can be skipped by the file list is not a check.
 #
 # Why the count check: with FIRESTORE_EMULATOR_HOST unset the test prints
 # "skipped" and succeeds, and the count line only reaches the log with
@@ -23,28 +25,19 @@ name: firestore-rules-guard
 
 on:
   pull_request:
-    paths:
-      - pokemon_card_vault/firestore.rules
-      - pokemon_card_vault/firebase.json
-      - pokemon_card_vault/tool/firestore_rules_guard/**
-      - .github/workflows/firestore-rules-guard.yml
   push:
     branches: [main]
-    paths:
-      - pokemon_card_vault/firestore.rules
-      - pokemon_card_vault/firebase.json
-      - pokemon_card_vault/tool/firestore_rules_guard/**
-      - .github/workflows/firestore-rules-guard.yml
   schedule:
     # Weekly, Mondays 04:37 UTC.
     - cron: "37 4 * * 1"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   rules-guard:
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
