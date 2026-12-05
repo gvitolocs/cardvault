@@ -1,5 +1,26 @@
 name: firestore-rules-guard
 
+# The guard crate has no README, so this is where the job is described.
+#
+# What runs: the crate's cross_user test, against a Firestore emulator started
+# from the pinned jar below. The test loads pokemon_card_vault/firestore.rules,
+# seeds users, balances, ledger_entries, wallet_activity and orders, and makes
+# 55 reads: 48 by another signed-in user or an unauthenticated client, which the
+# rules must deny, and 7 owner and seller reads kept as controls.
+#
+# When: pull requests and pushes to main that touch the rules, firebase.json or
+# the crate; weekly, so a green run cannot go stale between changes; by hand.
+#
+# Why the count check: with FIRESTORE_EMULATOR_HOST unset the test prints
+# "skipped" and succeeds, and the count line only reaches the log with
+# --nocapture. Requiring at least 55 cases, passed equal to cases and no
+# required failures turns a run that tested nothing into a failing job.
+#
+# Why the mutation step: rules that no test can tell apart from an open file are
+# not being checked. The same test on a copy with every allow read condition
+# replaced by if true has to fail. If it passes, the 55 cases proved nothing and
+# the job says so.
+
 on:
   pull_request:
     paths:
