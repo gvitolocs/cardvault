@@ -1,0 +1,22 @@
+name: session-memory
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  session-memory:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test the session-memory check
+        run: bash scripts/check-no-session-memory.test.sh
+
+      - name: Check the tree for session memory
+        run: bash scripts/check-no-session-memory.sh

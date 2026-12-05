@@ -35,20 +35,20 @@ describe('location ↔ stack/position', () => {
     assert.deepEqual(csv.parseLocation('box1·2·5'), { box: 'box1', stack: 2, position: 5 });
   });
 
-  it('keeps bare PT box names intact (FUOCOBOMBA 006 - 16)', () => {
-    const p = csv.parseLocation('FUOCOBOMBA 006 - 16');
-    assert.equal(p.box, 'FUOCOBOMBA 006 - 16');
+  it('keeps bare PT box names intact (SHELF-A 006 - 16)', () => {
+    const p = csv.parseLocation('SHELF-A 006 - 16');
+    assert.equal(p.box, 'SHELF-A 006 - 16');
     assert.equal(p.stack, 1);
   });
 
   it('assigns sequential stacks when stackSize is 1', () => {
     const rows = csv.assignStackPositions([
-      { location: 'FUOCOBOMBA 006 - 16' },
-      { location: 'FUOCOBOMBA 006 - 16' },
+      { location: 'SHELF-A 006 - 16' },
+      { location: 'SHELF-A 006 - 16' },
       { location: 'other' },
     ], 1);
-    assert.equal(rows[0].location, 'FUOCOBOMBA 006 - 16·1');
-    assert.equal(rows[1].location, 'FUOCOBOMBA 006 - 16·2');
+    assert.equal(rows[0].location, 'SHELF-A 006 - 16·1');
+    assert.equal(rows[1].location, 'SHELF-A 006 - 16·2');
     assert.equal(rows[2].location, 'other·1');
   });
 
@@ -92,8 +92,8 @@ describe('PowerTools sample round-trip', () => {
     assert.equal(first.cardmarketId, '805496');
     assert.equal(first.language, 'IT');
     assert.equal(first.foilState, 'reverse');
-    assert.equal(first.location, 'FUOCOBOMBA 006 - 16·1');
-    assert.equal(results[1].row.location, 'FUOCOBOMBA 006 - 16·2');
+    assert.equal(first.location, 'SHELF-A 1·1');
+    assert.equal(results[1].row.location, 'SHELF-A 1·2');
   });
 
   it('exports powertools headers exactly', () => {
@@ -107,7 +107,7 @@ describe('PowerTools sample round-trip', () => {
       reverse: true,
       pricePkn: 200,
       quantityAvailable: 1,
-      location: 'FUOCOBOMBA 006 - 16·1',
+      location: 'SHELF-A 006 - 16·1',
       cardmarketId: '805496',
     }]);
     const { headers, records } = csv.parseCsv(out);
