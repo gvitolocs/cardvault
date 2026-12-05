@@ -3,9 +3,8 @@
 # AppleDouble / resource forks from copying files onto Linux
 ._*
 
-# Codevira local graph (rebuilt by `codevira`; too large for GitHub)
-.codevira/graph/
-.codevira/.registered
+# Codevira agent session memory (local only; rebuilt by `codevira`)
+.codevira/
 
 # Local environment and secrets
 .env
