@@ -190,7 +190,7 @@ function parseLocation(raw) {
   }
   const dash = text.match(/^(.+?)[\s_-]+(\d+)[\s_-]+(\d+)$/);
   if (dash && !/^\d+$/.test(dash[1])) {
-    // Ambiguous with box names like "FUOCOBOMBA 006 - 16" — treat as bare box.
+    // Ambiguous with box names like "SHELF-A 006 - 16" — treat as bare box.
     return { box: text, stack: 1, position: 1 };
   }
   const hash = text.match(/^(.+?)\s*#\s*(\d+)$/);
